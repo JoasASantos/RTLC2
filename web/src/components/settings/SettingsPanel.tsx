@@ -38,10 +38,9 @@ export default function SettingsPanel() {
 
   const handlePasswordChange = async () => {
     if (!newPassword.trim()) { setPwMsg('New password is required'); return; }
+    if (newPassword.length < 8) { setPwMsg('Password must be at least 8 characters'); return; }
     try {
-      const authStore = useAuthStore.getState();
-      const userId = authStore.operator?.id || '';
-      await api.updateOperator(userId, { password: newPassword });
+      await api.changePassword(newPassword);
       setPwMsg('Password updated successfully');
       setOldPassword('');
       setNewPassword('');

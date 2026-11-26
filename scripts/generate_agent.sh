@@ -73,6 +73,10 @@ ARCH=""
 OUTPUT=""
 EXTRACT_SHELLCODE=0
 LOADER_FORMAT=""
+BUILD_DLL=0
+BUILD_SERVICE=0
+BUILD_CPL=0
+BUILD_XLL=0
 DEBUG=0
 NO_DOCKER=0
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -92,7 +96,10 @@ while [[ $# -gt 0 ]]; do
         --shellcode) EXTRACT_SHELLCODE=1; shift;;
         --loader) LOADER_FORMAT="exe"; shift;;
         --loader-format) LOADER_FORMAT="$2"; shift 2;;
-        --service) shift;; # Accepted but no-op for now
+        --dll) BUILD_DLL=1; shift;;
+        --service) BUILD_SERVICE=1; shift;;
+        --cpl) BUILD_CPL=1; shift;;
+        --xll) BUILD_XLL=1; shift;;
         --debug) DEBUG=1; shift;;
         --no-docker) NO_DOCKER=1; shift;;
         --help) usage; exit 0;;
@@ -134,10 +141,18 @@ if [[ -z "$ARCH" ]]; then
     esac
 fi
 
-# Windows .exe extension
+# Windows extension based on build type
 BINARY_EXT=""
 if [[ "$PLATFORM" == "windows" ]]; then
-    BINARY_EXT=".exe"
+    if [[ $BUILD_CPL -eq 1 ]]; then
+        BINARY_EXT=".cpl"
+    elif [[ $BUILD_XLL -eq 1 ]]; then
+        BINARY_EXT=".xll"
+    elif [[ $BUILD_DLL -eq 1 ]]; then
+        BINARY_EXT=".dll"
+    else
+        BINARY_EXT=".exe"
+    fi
 fi
 
 # Output filename
@@ -253,15 +268,40 @@ if [[ $NEED_DOCKER -eq 1 ]]; then
 
     CMAKE_BINARY_NAME="rtlc2-agent"
     if [[ "$PLATFORM" == "windows" ]]; then
-        CMAKE_BINARY_NAME="rtlc2-agent.exe"
+        if [[ $BUILD_CPL -eq 1 ]]; then
+            CMAKE_BINARY_NAME="rtlc2-agent.cpl"
+        elif [[ $BUILD_XLL -eq 1 ]]; then
+            CMAKE_BINARY_NAME="rtlc2-agent.xll"
+        elif [[ $BUILD_DLL -eq 1 ]]; then
+            CMAKE_BINARY_NAME="rtlc2-agent.dll"
+        else
+            CMAKE_BINARY_NAME="rtlc2-agent.exe"
+        fi
+    fi
+
+    # When OUTPUT is an absolute path (e.g. from teamserver), compute the
+    # relative path for inside the Docker container (/out is $BUILD_DIR)
+    DOCKER_OUTPUT="$OUTPUT"
+    if [[ "$OUTPUT" == "$BUILD_DIR/"* ]]; then
+        DOCKER_OUTPUT="${OUTPUT#$BUILD_DIR/}"
+    elif [[ "$OUTPUT" == /* ]]; then
+        DOCKER_OUTPUT="$(basename "$OUTPUT")"
     fi
 
     mkdir -p "$BUILD_DIR"
     chmod 777 "$BUILD_DIR" 2>/dev/null || true
 
+    # Ensure the output subdirectory exists and is writable by Docker
+    if [[ "$OUTPUT" == "$BUILD_DIR/"* ]]; then
+        HOST_OUTPUT_DIR="$(dirname "$OUTPUT")"
+        mkdir -p "$HOST_OUTPUT_DIR"
+        chmod 777 "$HOST_OUTPUT_DIR" 2>/dev/null || true
+    fi
+
     # Build command for inside Docker
     DOCKER_CMD="set -e"
-    DOCKER_CMD+=" && mkdir -p $BUILD_SUBDIR $OUTPUT_CONTAINER"
+    DOCKER_OUTPUT_DIR="$(dirname "$OUTPUT_CONTAINER/$DOCKER_OUTPUT")"
+    DOCKER_CMD+=" && mkdir -p $BUILD_SUBDIR $DOCKER_OUTPUT_DIR"
     DOCKER_CMD+=" && cd /src/agent"
     DOCKER_CMD+=" && cmake -B $BUILD_SUBDIR"
     DOCKER_CMD+=" -DCMAKE_BUILD_TYPE=$BUILD_TYPE"
@@ -283,24 +323,34 @@ if [[ $NEED_DOCKER -eq 1 ]]; then
     DOCKER_CMD+=" -DRTLC2_EVASION_INDIRECT_SYSCALLS='${RTLC2_EVASION_INDIRECT_SYSCALLS:-0}'"
     DOCKER_CMD+=" -DRTLC2_EVASION_ETW_BLINDING='${RTLC2_EVASION_ETW_BLINDING:-0}'"
     DOCKER_CMD+=" -DRTLC2_EVASION_HOOK_BYPASS='${RTLC2_EVASION_HOOK_BYPASS:-0}'"
+    DOCKER_CMD+=" -DRTLC2_SANDBOX_EVASION='${RTLC2_EVASION_SANDBOX_CHECKS:-0}'"
     DOCKER_CMD+=" -DRTLC2_DEBUG='$DEBUG'"
+    if [[ $BUILD_SERVICE -eq 1 ]]; then
+        DOCKER_CMD+=" -DRTLC2_BUILD_SERVICE=ON"
+    elif [[ $BUILD_CPL -eq 1 ]]; then
+        DOCKER_CMD+=" -DRTLC2_BUILD_CPL=ON"
+    elif [[ $BUILD_XLL -eq 1 ]]; then
+        DOCKER_CMD+=" -DRTLC2_BUILD_XLL=ON"
+    elif [[ $BUILD_DLL -eq 1 ]]; then
+        DOCKER_CMD+=" -DRTLC2_BUILD_DLL=ON"
+    fi
     if [[ -n "$TOOLCHAIN_ARG" ]]; then
         DOCKER_CMD+=" $TOOLCHAIN_ARG"
     fi
     DOCKER_CMD+=" && cmake --build $BUILD_SUBDIR --config $BUILD_TYPE -- -j\$(nproc)"
-    DOCKER_CMD+=" && cp $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/$OUTPUT"
+    DOCKER_CMD+=" && cp $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/$DOCKER_OUTPUT"
 
     # Shellcode extraction inside Docker
     if [[ $EXTRACT_SHELLCODE -eq 1 ]]; then
         DOCKER_CMD+=" && echo '[*] Extracting shellcode...'"
         if [[ "$PLATFORM" == "windows" && "$ARCH" == "x64" ]]; then
-            DOCKER_CMD+=" && x86_64-w64-mingw32-objcopy -O binary -j .text $OUTPUT_CONTAINER/$OUTPUT $OUTPUT_CONTAINER/${OUTPUT}.sc"
+            DOCKER_CMD+=" && x86_64-w64-mingw32-objcopy -O binary -j .text $OUTPUT_CONTAINER/$DOCKER_OUTPUT $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc"
         elif [[ "$PLATFORM" == "windows" && "$ARCH" == "x86" ]]; then
-            DOCKER_CMD+=" && i686-w64-mingw32-objcopy -O binary -j .text $OUTPUT_CONTAINER/$OUTPUT $OUTPUT_CONTAINER/${OUTPUT}.sc"
+            DOCKER_CMD+=" && i686-w64-mingw32-objcopy -O binary -j .text $OUTPUT_CONTAINER/$DOCKER_OUTPUT $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc"
         elif [[ "$PLATFORM" == "linux" ]]; then
-            DOCKER_CMD+=" && objcopy -O binary -j .text $OUTPUT_CONTAINER/$OUTPUT $OUTPUT_CONTAINER/${OUTPUT}.sc"
+            DOCKER_CMD+=" && objcopy -O binary -j .text $OUTPUT_CONTAINER/$DOCKER_OUTPUT $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc"
         fi
-        DOCKER_CMD+=" && mv $OUTPUT_CONTAINER/${OUTPUT}.sc $OUTPUT_CONTAINER/$OUTPUT"
+        DOCKER_CMD+=" && mv $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc $OUTPUT_CONTAINER/$DOCKER_OUTPUT"
     fi
 
     # Shellcode loader inside Docker
@@ -309,18 +359,21 @@ if [[ $NEED_DOCKER -eq 1 ]]; then
         if [[ $EXTRACT_SHELLCODE -ne 1 ]]; then
             DOCKER_CMD+=" && echo '[*] Extracting shellcode for loader...'"
             if [[ "$PLATFORM" == "windows" && "$ARCH" == "x64" ]]; then
-                DOCKER_CMD+=" && x86_64-w64-mingw32-objcopy -O binary -j .text $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/${OUTPUT}.sc"
+                DOCKER_CMD+=" && x86_64-w64-mingw32-objcopy -O binary -j .text $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc"
             elif [[ "$PLATFORM" == "windows" && "$ARCH" == "x86" ]]; then
-                DOCKER_CMD+=" && i686-w64-mingw32-objcopy -O binary -j .text $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/${OUTPUT}.sc"
+                DOCKER_CMD+=" && i686-w64-mingw32-objcopy -O binary -j .text $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc"
             elif [[ "$PLATFORM" == "linux" ]]; then
-                DOCKER_CMD+=" && objcopy -O binary -j .text $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/${OUTPUT}.sc"
+                DOCKER_CMD+=" && objcopy -O binary -j .text $BUILD_SUBDIR/$CMAKE_BINARY_NAME $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc"
             fi
-            DOCKER_CMD+=" && mv $OUTPUT_CONTAINER/${OUTPUT}.sc $OUTPUT_CONTAINER/$OUTPUT"
+            DOCKER_CMD+=" && mv $OUTPUT_CONTAINER/${DOCKER_OUTPUT}.sc $OUTPUT_CONTAINER/$DOCKER_OUTPUT"
         fi
         DOCKER_CMD+=" && echo '[*] Building shellcode loader...'"
         DOCKER_CMD+=" && mkdir -p $LOADER_BUILD"
-        DOCKER_CMD+=" && SC_SIZE=\$(wc -c < $OUTPUT_CONTAINER/$OUTPUT | tr -d ' ')"
-        DOCKER_CMD+=" && { echo '/* Auto-generated shellcode data */'; echo 'static const unsigned char shellcode[] = {'; xxd -i < $OUTPUT_CONTAINER/$OUTPUT | sed '/^unsigned/d'; echo '};'; echo \"static const unsigned int shellcode_len = \$SC_SIZE;\"; } > $LOADER_BUILD/shellcode_data.h"
+        DOCKER_CMD+=" && SC_SIZE=\$(wc -c < $OUTPUT_CONTAINER/$DOCKER_OUTPUT | tr -d ' ')"
+        DOCKER_CMD+=" && { echo '/* Auto-generated shellcode data */'; echo 'static const unsigned char shellcode[] = {';"
+        DOCKER_CMD+=" if command -v xxd >/dev/null 2>&1; then xxd -i < $OUTPUT_CONTAINER/$DOCKER_OUTPUT | sed '/^unsigned/d';"
+        DOCKER_CMD+=" else od -An -tx1 -v < $OUTPUT_CONTAINER/$DOCKER_OUTPUT | sed 's/[[:space:]]*\$//' | sed 's/[[:space:]]\+/, 0x/g' | sed 's/^, //' | sed 's/\$/,/';"
+        DOCKER_CMD+=" fi; echo '};'; echo \"static const unsigned int shellcode_len = \$SC_SIZE;\"; } > $LOADER_BUILD/shellcode_data.h"
         DOCKER_CMD+=" && cmake -B $LOADER_BUILD -S /src/agent/loader -DCMAKE_BUILD_TYPE=$BUILD_TYPE"
         if [[ -n "$TOOLCHAIN_ARG" ]]; then
             DOCKER_CMD+=" $TOOLCHAIN_ARG"
@@ -328,12 +381,12 @@ if [[ $NEED_DOCKER -eq 1 ]]; then
         DOCKER_CMD+=" && cmake --build $LOADER_BUILD --config $BUILD_TYPE"
         if [[ "$PLATFORM" == "windows" ]]; then
             if [[ "$LOADER_FORMAT" == "dll" ]]; then
-                DOCKER_CMD+=" && cp \$(find $LOADER_BUILD -name 'rtlc2-loader*.dll' | head -1) $OUTPUT_CONTAINER/$OUTPUT"
+                DOCKER_CMD+=" && cp \$(find $LOADER_BUILD -name 'rtlc2-loader*.dll' | head -1) $OUTPUT_CONTAINER/$DOCKER_OUTPUT"
             else
-                DOCKER_CMD+=" && cp \$(find $LOADER_BUILD -name 'rtlc2-loader-exe*' -o -name 'rtlc2-loader.exe' | head -1) $OUTPUT_CONTAINER/$OUTPUT"
+                DOCKER_CMD+=" && cp \$(find $LOADER_BUILD -name 'rtlc2-loader-exe*' -o -name 'rtlc2-loader.exe' | head -1) $OUTPUT_CONTAINER/$DOCKER_OUTPUT"
             fi
         else
-            DOCKER_CMD+=" && cp \$(find $LOADER_BUILD -name 'rtlc2-loader' | grep -v '\\.dll' | head -1) $OUTPUT_CONTAINER/$OUTPUT"
+            DOCKER_CMD+=" && cp \$(find $LOADER_BUILD -name 'rtlc2-loader' | grep -v '\\.dll' | head -1) $OUTPUT_CONTAINER/$DOCKER_OUTPUT"
         fi
     fi
 
@@ -349,7 +402,11 @@ if [[ $NEED_DOCKER -eq 1 ]]; then
         bash -c "$DOCKER_CMD" 2>&1 | while read -r line; do echo -e "    ${line}"; done
 
     # Check output
-    FINAL_OUTPUT="$BUILD_DIR/$OUTPUT"
+    if [[ "$OUTPUT" == /* ]]; then
+        FINAL_OUTPUT="$OUTPUT"
+    else
+        FINAL_OUTPUT="$BUILD_DIR/$OUTPUT"
+    fi
     if [[ -f "$FINAL_OUTPUT" ]]; then
         chmod +x "$FINAL_OUTPUT" 2>/dev/null || true
         echo ""
@@ -437,7 +494,12 @@ cmake -B "$BUILD_SUBDIR" \
     -DRTLC2_EVASION_INDIRECT_SYSCALLS="${RTLC2_EVASION_INDIRECT_SYSCALLS:-0}" \
     -DRTLC2_EVASION_ETW_BLINDING="${RTLC2_EVASION_ETW_BLINDING:-0}" \
     -DRTLC2_EVASION_HOOK_BYPASS="${RTLC2_EVASION_HOOK_BYPASS:-0}" \
+    -DRTLC2_SANDBOX_EVASION="${RTLC2_EVASION_SANDBOX_CHECKS:-0}" \
     -DRTLC2_DEBUG="${DEBUG}" \
+    $([ $BUILD_SERVICE -eq 1 ] && echo "-DRTLC2_BUILD_SERVICE=ON") \
+    $([ $BUILD_CPL -eq 1 ] && echo "-DRTLC2_BUILD_CPL=ON") \
+    $([ $BUILD_XLL -eq 1 ] && echo "-DRTLC2_BUILD_XLL=ON") \
+    $([ $BUILD_DLL -eq 1 ] && echo "-DRTLC2_BUILD_DLL=ON") \
     ${TOOLCHAIN_ARG:-} \
     ${CMAKE_EXTRA:-} \
     2>&1 | while read -r line; do echo -e "    ${line}"; done
@@ -452,7 +514,15 @@ fi
 
 CMAKE_BINARY_NAME="rtlc2-agent"
 if [[ "$PLATFORM" == "windows" ]]; then
-    CMAKE_BINARY_NAME="rtlc2-agent.exe"
+    if [[ $BUILD_CPL -eq 1 ]]; then
+        CMAKE_BINARY_NAME="rtlc2-agent.cpl"
+    elif [[ $BUILD_XLL -eq 1 ]]; then
+        CMAKE_BINARY_NAME="rtlc2-agent.xll"
+    elif [[ $BUILD_DLL -eq 1 ]]; then
+        CMAKE_BINARY_NAME="rtlc2-agent.dll"
+    else
+        CMAKE_BINARY_NAME="rtlc2-agent.exe"
+    fi
 fi
 
 if [[ -f "$BUILD_SUBDIR/$CMAKE_BINARY_NAME" ]]; then
@@ -578,7 +648,11 @@ if [[ -n "$LOADER_FORMAT" ]]; then
     {
         echo "/* Auto-generated shellcode data - ${SC_SIZE} bytes */"
         echo "static const unsigned char shellcode[] = {"
-        xxd -i < "$FINAL_OUTPUT" | sed '/^unsigned/d'
+        if command -v xxd >/dev/null 2>&1; then
+            xxd -i < "$FINAL_OUTPUT" | sed '/^unsigned/d'
+        else
+            od -An -tx1 -v < "$FINAL_OUTPUT" | sed 's/[[:space:]]*$//' | sed 's/[[:space:]]\+/, 0x/g' | sed 's/^, //' | sed 's/$/,/'
+        fi
         echo "};"
         echo "static const unsigned int shellcode_len = ${SC_SIZE};"
     } > "$LOADER_BUILD/shellcode_data.h"

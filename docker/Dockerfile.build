@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y \
     binutils-mingw-w64-i686 \
     binutils-aarch64-linux-gnu \
     nasm \
+    xxd \
     && rm -rf /var/lib/apt/lists/*
 
 # Set mingw to use posix threads (needed for C++ threading)

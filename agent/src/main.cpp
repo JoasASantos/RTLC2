@@ -12,10 +12,12 @@ int main() {
     curl_global_init(CURL_GLOBAL_ALL);
 #endif
 
-    // Anti-sandbox checks before proceeding
+    // Anti-sandbox checks before proceeding (opt-in at build time)
+#if RTLC2_SANDBOX_EVASION
     if (rtlc2::evasion::IsSandbox()) {
         return 0; // Exit silently
     }
+#endif
 
     // Configure agent from compile-time constants
     rtlc2::AgentConfig config;

@@ -234,10 +234,11 @@ func (ts *TeamServer) syncOperatorsFromConfig() {
 		}
 
 		record := &database.OperatorRecord{
-			ID:           uuid.New().String()[:8],
-			Username:     op.Username,
-			PasswordHash: string(hash),
-			Role:         role,
+			ID:                 uuid.New().String()[:8],
+			Username:           op.Username,
+			PasswordHash:       string(hash),
+			Role:               role,
+			MustChangePassword: true,
 		}
 
 		if err := ts.DB.CreateOperator(record); err != nil {
@@ -270,10 +271,11 @@ func (ts *TeamServer) createDefaultAdmin() {
 	}
 
 	record := &database.OperatorRecord{
-		ID:           uuid.New().String()[:8],
-		Username:     "admin",
-		PasswordHash: string(hash),
-		Role:         "admin",
+		ID:                 uuid.New().String()[:8],
+		Username:           "admin",
+		PasswordHash:       string(hash),
+		Role:               "admin",
+		MustChangePassword: true,
 	}
 
 	if err := ts.DB.CreateOperator(record); err != nil {
@@ -305,13 +307,29 @@ func (ts *TeamServer) AddOperator(username, password, role string) error {
 	}
 
 	record := &database.OperatorRecord{
-		ID:           uuid.New().String()[:8],
-		Username:     username,
-		PasswordHash: string(hash),
-		Role:         role,
+		ID:                 uuid.New().String()[:8],
+		Username:           username,
+		PasswordHash:       string(hash),
+		Role:               role,
+		MustChangePassword: true,
 	}
 
 	return ts.DB.CreateOperator(record)
+}
+
+// ResetOperatorPassword resets an operator's password from the CLI.
+func (ts *TeamServer) ResetOperatorPassword(username, newPassword string) error {
+	op, err := ts.DB.GetOperatorByUsername(username)
+	if err != nil {
+		return fmt.Errorf("operator '%s' not found", username)
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	return ts.DB.UpdateOperatorPasswordAndFlag(op.ID, string(hash), true)
 }
 
 // ListOperators prints all operators.

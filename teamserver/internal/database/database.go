@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -37,11 +38,12 @@ type AgentRecord struct {
 }
 
 type OperatorRecord struct {
-	ID           string
-	Username     string
-	PasswordHash string
-	Role         string
-	LastLogin    time.Time
+	ID                 string
+	Username           string
+	PasswordHash       string
+	Role               string
+	LastLogin          time.Time
+	MustChangePassword bool
 }
 
 type TaskRecord struct {
@@ -83,6 +85,9 @@ func New(path string) (*Database, error) {
 		return nil, err
 	}
 	if err := d.migrateCampaigns(); err != nil {
+		return nil, err
+	}
+	if err := d.migrateOperatorFlags(); err != nil {
 		return nil, err
 	}
 
@@ -221,6 +226,16 @@ func (d *Database) migrate() error {
 	return err
 }
 
+func (d *Database) migrateOperatorFlags() error {
+	_, err := d.db.Exec("ALTER TABLE operators ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+	if err != nil {
+		if !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
+	}
+	return nil
+}
+
 // ===================== Operator Operations =====================
 
 func (d *Database) OperatorExists(username string) bool {
@@ -230,9 +245,13 @@ func (d *Database) OperatorExists(username string) bool {
 }
 
 func (d *Database) CreateOperator(op *OperatorRecord) error {
+	mustChange := 0
+	if op.MustChangePassword {
+		mustChange = 1
+	}
 	_, err := d.db.Exec(
-		"INSERT INTO operators (id, username, password_hash, role) VALUES (?, ?, ?, ?)",
-		op.ID, op.Username, op.PasswordHash, op.Role,
+		"INSERT INTO operators (id, username, password_hash, role, must_change_password) VALUES (?, ?, ?, ?, ?)",
+		op.ID, op.Username, op.PasswordHash, op.Role, mustChange,
 	)
 	return err
 }
@@ -240,16 +259,18 @@ func (d *Database) CreateOperator(op *OperatorRecord) error {
 func (d *Database) GetOperatorByUsername(username string) (*OperatorRecord, error) {
 	op := &OperatorRecord{}
 	var lastLogin sql.NullTime
+	var mustChange int
 	err := d.db.QueryRow(
-		"SELECT id, username, password_hash, role, last_login FROM operators WHERE username = ?",
+		"SELECT id, username, password_hash, role, last_login, must_change_password FROM operators WHERE username = ?",
 		username,
-	).Scan(&op.ID, &op.Username, &op.PasswordHash, &op.Role, &lastLogin)
+	).Scan(&op.ID, &op.Username, &op.PasswordHash, &op.Role, &lastLogin, &mustChange)
 	if err != nil {
 		return nil, err
 	}
 	if lastLogin.Valid {
 		op.LastLogin = lastLogin.Time
 	}
+	op.MustChangePassword = mustChange == 1
 	return op, nil
 }
 
@@ -262,22 +283,61 @@ func (d *Database) UpdateOperatorLogin(id string) error {
 func (d *Database) GetOperatorByID(id string) (*OperatorRecord, error) {
 	op := &OperatorRecord{}
 	var lastLogin sql.NullTime
+	var mustChange int
 	err := d.db.QueryRow(
-		"SELECT id, username, password_hash, role, last_login FROM operators WHERE id = ?",
+		"SELECT id, username, password_hash, role, last_login, must_change_password FROM operators WHERE id = ?",
 		id,
-	).Scan(&op.ID, &op.Username, &op.PasswordHash, &op.Role, &lastLogin)
+	).Scan(&op.ID, &op.Username, &op.PasswordHash, &op.Role, &lastLogin, &mustChange)
 	if err != nil {
 		return nil, err
 	}
 	if lastLogin.Valid {
 		op.LastLogin = lastLogin.Time
 	}
+	op.MustChangePassword = mustChange == 1
 	return op, nil
 }
 
 // UpdateOperatorPassword updates the password hash for an operator.
 func (d *Database) UpdateOperatorPassword(id, passwordHash string) error {
 	result, err := d.db.Exec("UPDATE operators SET password_hash = ? WHERE id = ?", passwordHash, id)
+	if err != nil {
+		return err
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("operator not found")
+	}
+	return nil
+}
+
+// UpdateOperatorPasswordAndFlag updates the password hash and must_change_password flag.
+func (d *Database) UpdateOperatorPasswordAndFlag(id, passwordHash string, mustChange bool) error {
+	val := 0
+	if mustChange {
+		val = 1
+	}
+	result, err := d.db.Exec(
+		"UPDATE operators SET password_hash = ?, must_change_password = ? WHERE id = ?",
+		passwordHash, val, id,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("operator not found")
+	}
+	return nil
+}
+
+// SetMustChangePassword sets the must_change_password flag for an operator.
+func (d *Database) SetMustChangePassword(id string, must bool) error {
+	val := 0
+	if must {
+		val = 1
+	}
+	result, err := d.db.Exec("UPDATE operators SET must_change_password = ? WHERE id = ?", val, id)
 	if err != nil {
 		return err
 	}
@@ -315,7 +375,7 @@ func (d *Database) DeleteOperator(id string) error {
 }
 
 func (d *Database) GetAllOperators() ([]*OperatorRecord, error) {
-	rows, err := d.db.Query("SELECT id, username, password_hash, role, last_login FROM operators")
+	rows, err := d.db.Query("SELECT id, username, password_hash, role, last_login, must_change_password FROM operators")
 	if err != nil {
 		return nil, err
 	}
@@ -325,12 +385,14 @@ func (d *Database) GetAllOperators() ([]*OperatorRecord, error) {
 	for rows.Next() {
 		op := &OperatorRecord{}
 		var lastLogin sql.NullTime
-		if err := rows.Scan(&op.ID, &op.Username, &op.PasswordHash, &op.Role, &lastLogin); err != nil {
+		var mustChange int
+		if err := rows.Scan(&op.ID, &op.Username, &op.PasswordHash, &op.Role, &lastLogin, &mustChange); err != nil {
 			continue
 		}
 		if lastLogin.Valid {
 			op.LastLogin = lastLogin.Time
 		}
+		op.MustChangePassword = mustChange == 1
 		operators = append(operators, op)
 	}
 	return operators, nil
@@ -396,6 +458,17 @@ func (d *Database) UpdateAgentCheckin(id, externalIP string) error {
 
 func (d *Database) SetAgentAlive(id string, alive bool) error {
 	_, err := d.db.Exec("UPDATE agents SET alive = ? WHERE id = ?", alive, id)
+	return err
+}
+
+// UpdateAgentReconnect updates an agent's dynamic fields on reconnection,
+// preserving identity fields (first_seen, hostname, username, listener_id, note).
+func (d *Database) UpdateAgentReconnect(id string, pid int, processName, internalIP, externalIP, aesKey string) error {
+	_, err := d.db.Exec(
+		`UPDATE agents SET pid = ?, process_name = ?, internal_ip = ?, external_ip = ?,
+		 aes_key = ?, last_seen = ?, alive = 1 WHERE id = ?`,
+		pid, processName, internalIP, externalIP, aesKey, time.Now(), id,
+	)
 	return err
 }
 

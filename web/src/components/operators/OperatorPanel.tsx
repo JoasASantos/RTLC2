@@ -408,6 +408,7 @@ export default function OperatorPanel() {
               <th style={thStyle}>Status</th>
               <th style={thStyle}>Username</th>
               <th style={thStyle}>Role</th>
+              <th style={thStyle}>Password</th>
               <th style={thStyle}>Last Login</th>
               <th style={{ ...thStyle, textAlign: 'right' }}>Actions</th>
             </tr>
@@ -451,6 +452,13 @@ export default function OperatorPanel() {
                     </div>
                   ) : (
                     <span style={roleBadge(op.role)}>{op.role}</span>
+                  )}
+                </td>
+                <td style={tdStyle}>
+                  {op.must_change_password ? (
+                    <span style={{ color: '#cc9900', fontSize: '10px', fontWeight: 600 }}>MUST CHANGE</span>
+                  ) : (
+                    <span style={{ color: '#444', fontSize: '10px' }}>OK</span>
                   )}
                 </td>
                 <td style={{ ...tdStyle, fontSize: '11px', color: '#888', fontFamily: 'monospace' }}>

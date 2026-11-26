@@ -33,14 +33,15 @@ type AgentSession struct {
 
 // RegistrationRequest is sent by the agent on first check-in.
 type RegistrationRequest struct {
-	Hostname    string `json:"hostname"`
-	Username    string `json:"username"`
-	OS          string `json:"os"`
-	Arch        string `json:"arch"`
-	ProcessName string `json:"process_name"`
-	PID         int    `json:"pid"`
-	InternalIP  string `json:"internal_ip"`
-	Integrity   string `json:"integrity"`
+	Hostname     string `json:"hostname"`
+	Username     string `json:"username"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	ProcessName  string `json:"process_name"`
+	PID          int    `json:"pid"`
+	InternalIP   string `json:"internal_ip"`
+	Integrity    string `json:"integrity"`
+	PriorAgentID string `json:"prior_agent_id,omitempty"` // For reconnection after server restart
 }
 
 // CheckinRequest is sent by the agent on subsequent check-ins.
@@ -122,14 +123,23 @@ func (m *Manager) Events() <-chan Event {
 	return m.eventsCh
 }
 
-// Register processes a new agent registration.
+// Register processes a new agent registration, or reconnects an existing agent.
 func (m *Manager) Register(req *RegistrationRequest, externalIP, listenerID string) (*RegistrationResponse, error) {
-	agentID := uuid.New().String()[:8]
 	sessionKeyHex, err := crypto.GenerateKey()
 	if err != nil {
 		return nil, err
 	}
 
+	// Reconnection: if the agent provides a prior_agent_id, try to reconnect
+	if req.PriorAgentID != "" {
+		if resp, err := m.tryReconnect(req, externalIP, sessionKeyHex); err == nil {
+			return resp, nil
+		}
+		// Reconnection failed (identity mismatch or not found) - fall through to new registration
+		log.Debugf("Reconnection failed for prior_agent_id=%s, creating new agent", req.PriorAgentID)
+	}
+
+	agentID := uuid.New().String()[:8]
 	now := time.Now()
 	record := &database.AgentRecord{
 		ID:            agentID,
@@ -178,6 +188,97 @@ func (m *Manager) Register(req *RegistrationRequest, externalIP, listenerID stri
 
 	return &RegistrationResponse{
 		AgentID:    agentID,
+		SessionKey: sessionKeyHex,
+	}, nil
+}
+
+// tryReconnect attempts to reconnect an agent using its prior_agent_id.
+// Validates hostname+username+OS match to prevent identity hijacking.
+func (m *Manager) tryReconnect(req *RegistrationRequest, externalIP, sessionKeyHex string) (*RegistrationResponse, error) {
+	priorID := req.PriorAgentID
+
+	// Check in-memory agents first
+	m.mu.RLock()
+	session, inMemory := m.agents[priorID]
+	m.mu.RUnlock()
+
+	if inMemory {
+		// Validate identity: hostname + username + OS must match
+		if session.Info.Hostname != req.Hostname || session.Info.Username != req.Username || session.Info.OS != req.OS {
+			return nil, fmt.Errorf("identity mismatch for agent %s", priorID)
+		}
+
+		// Update session with new key and current info
+		sessionCipher, _ := crypto.NewAESCipher(sessionKeyHex)
+		m.mu.Lock()
+		session.Info.ProcessName = req.ProcessName
+		session.Info.PID = req.PID
+		session.Info.InternalIP = req.InternalIP
+		session.Info.ExternalIP = externalIP
+		session.Info.AESKey = sessionKeyHex
+		session.Info.LastSeen = time.Now()
+		session.Info.Alive = true
+		session.SessionKey = sessionCipher
+		session.CheckinCount = 0
+		session.LastKeyRotation = time.Now()
+		m.mu.Unlock()
+
+		// Update database
+		_ = m.db.UpdateAgentReconnect(priorID, req.PID, req.ProcessName, req.InternalIP, externalIP, sessionKeyHex)
+
+		m.emitEvent("agent_reconnected", priorID, "Agent reconnected: "+req.Hostname+" ("+req.Username+")")
+		log.WithFields(log.Fields{
+			"id":       priorID,
+			"hostname": req.Hostname,
+			"user":     req.Username,
+		}).Info("Agent reconnected (in-memory)")
+
+		return &RegistrationResponse{
+			AgentID:    priorID,
+			SessionKey: sessionKeyHex,
+		}, nil
+	}
+
+	// Not in memory - check database for dead/previously known agent
+	dbAgent, err := m.db.GetAgent(priorID)
+	if err != nil {
+		return nil, fmt.Errorf("agent %s not found in database", priorID)
+	}
+
+	// Validate identity
+	if dbAgent.Hostname != req.Hostname || dbAgent.Username != req.Username || dbAgent.OS != req.OS {
+		return nil, fmt.Errorf("identity mismatch for agent %s in database", priorID)
+	}
+
+	// Revive: update DB and load into memory
+	if err := m.db.UpdateAgentReconnect(priorID, req.PID, req.ProcessName, req.InternalIP, externalIP, sessionKeyHex); err != nil {
+		return nil, err
+	}
+
+	// Reload from DB to get full record with preserved fields
+	dbAgent, _ = m.db.GetAgent(priorID)
+	dbAgent.Alive = true
+
+	sessionCipher, _ := crypto.NewAESCipher(sessionKeyHex)
+	m.mu.Lock()
+	m.agents[priorID] = &AgentSession{
+		Info:            dbAgent,
+		Tasks:           make(chan *database.TaskRecord, 64),
+		SessionKey:      sessionCipher,
+		CheckinCount:    0,
+		LastKeyRotation: time.Now(),
+	}
+	m.mu.Unlock()
+
+	m.emitEvent("agent_reconnected", priorID, "Agent reconnected: "+req.Hostname+" ("+req.Username+")")
+	log.WithFields(log.Fields{
+		"id":       priorID,
+		"hostname": req.Hostname,
+		"user":     req.Username,
+	}).Info("Agent reconnected (from database)")
+
+	return &RegistrationResponse{
+		AgentID:    priorID,
 		SessionKey: sessionKeyHex,
 	}, nil
 }
@@ -349,7 +450,8 @@ func (m *Manager) emitEvent(eventType, agentID, message string) {
 	}
 }
 
-// deadAgentChecker marks agents as dead if they haven't checked in for 3x their sleep interval.
+// deadAgentChecker marks agents as dead if they haven't checked in for 5x their sleep interval.
+// Uses a generous timeout (min 300s) to survive server restarts without losing agents.
 func (m *Manager) deadAgentChecker() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -357,9 +459,9 @@ func (m *Manager) deadAgentChecker() {
 	for range ticker.C {
 		m.mu.RLock()
 		for id, session := range m.agents {
-			timeout := time.Duration(session.Info.SleepInterval*3) * time.Second
-			if timeout < 60*time.Second {
-				timeout = 60 * time.Second
+			timeout := time.Duration(session.Info.SleepInterval*5) * time.Second
+			if timeout < 300*time.Second {
+				timeout = 300 * time.Second
 			}
 			if time.Since(session.Info.LastSeen) > timeout && session.Info.Alive {
 				session.Info.Alive = false

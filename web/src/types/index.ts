@@ -19,6 +19,7 @@ export interface Operator {
   role: string;
   last_login: string;
   online: boolean;
+  must_change_password?: boolean;
 }
 
 // Agent

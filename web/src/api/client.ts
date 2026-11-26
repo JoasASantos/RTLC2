@@ -101,6 +101,9 @@ class ApiClient {
   logout() {
     return this.post<void>('/auth/logout', { token: this.token });
   }
+  changePassword(newPassword: string) {
+    return this.post<{ status: string }>('/auth/change-password', { new_password: newPassword });
+  }
 
   // ── Agents ────────────────────────────────────────────────
   getAgents() {

@@ -155,6 +155,7 @@ func (h *HTTPAPIServer) Start() error {
 	// Authentication
 	mux.HandleFunc("/api/v1/auth/login", h.handleLogin)
 	mux.HandleFunc("/api/v1/auth/logout", h.requireAuth(h.handleLogout))
+	mux.HandleFunc("/api/v1/auth/change-password", h.requireAuth(h.handleChangePassword))
 
 	// Agents
 	mux.HandleFunc("/api/v1/agents", h.requireAuth(h.handleAgents))
@@ -420,9 +421,10 @@ func (h *HTTPAPIServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]interface{}{
 		"token": token,
 		"operator": map[string]interface{}{
-			"id":       op.ID,
-			"username": op.Username,
-			"role":     op.Role,
+			"id":                   op.ID,
+			"username":             op.Username,
+			"role":                 op.Role,
+			"must_change_password": op.MustChangePassword,
 		},
 	})
 }
@@ -436,6 +438,53 @@ func (h *HTTPAPIServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	h.tokensMu.Lock()
 	delete(h.tokens, token)
 	h.tokensMu.Unlock()
+	jsonResponse(w, map[string]interface{}{"status": "ok"})
+}
+
+func (h *HTTPAPIServer) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonError(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		NewPassword string `json:"new_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	if req.NewPassword == "" {
+		jsonError(w, "new_password is required", http.StatusBadRequest)
+		return
+	}
+
+	if len(req.NewPassword) < 8 {
+		jsonError(w, "password must be at least 8 characters", http.StatusBadRequest)
+		return
+	}
+
+	info, ok := h.getTokenInfo(r)
+	if !ok {
+		jsonError(w, "invalid token", http.StatusUnauthorized)
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		jsonError(w, "failed to hash password", http.StatusInternalServerError)
+		return
+	}
+
+	if err := h.db.UpdateOperatorPasswordAndFlag(info.OperatorID, string(hash), false); err != nil {
+		jsonError(w, "failed to update password", http.StatusInternalServerError)
+		return
+	}
+
+	log.Infof("Operator %s changed password", info.Username)
+	_ = h.db.AuditLog(info.OperatorID, "password_change", info.OperatorID, "Operator changed their own password")
+
 	jsonResponse(w, map[string]interface{}{"status": "ok"})
 }
 
@@ -1296,10 +1345,11 @@ func (h *HTTPAPIServer) handleOperators(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		entry := map[string]interface{}{
-			"id":       op.ID,
-			"username": op.Username,
-			"role":     op.Role,
-			"online":   online,
+			"id":                   op.ID,
+			"username":             op.Username,
+			"role":                 op.Role,
+			"online":               online,
+			"must_change_password": op.MustChangePassword,
 		}
 		if !op.LastLogin.IsZero() {
 			entry["last_login"] = op.LastLogin.Format("2006-01-02 15:04:05")
@@ -1397,10 +1447,11 @@ func (h *HTTPAPIServer) createOperator(w http.ResponseWriter, r *http.Request) {
 
 	id := uuid.New().String()[:8]
 	record := &database.OperatorRecord{
-		ID:           id,
-		Username:     req.Username,
-		PasswordHash: string(hash),
-		Role:         req.Role,
+		ID:                 id,
+		Username:           req.Username,
+		PasswordHash:       string(hash),
+		Role:               req.Role,
+		MustChangePassword: true,
 	}
 
 	if err := h.db.CreateOperator(record); err != nil {
@@ -1445,9 +1496,10 @@ func (h *HTTPAPIServer) getOperator(w http.ResponseWriter, id string) {
 	}
 
 	entry := map[string]interface{}{
-		"id":       op.ID,
-		"username": op.Username,
-		"role":     op.Role,
+		"id":                   op.ID,
+		"username":             op.Username,
+		"role":                 op.Role,
+		"must_change_password": op.MustChangePassword,
 	}
 	if !op.LastLogin.IsZero() {
 		entry["last_login"] = op.LastLogin.Format("2006-01-02 15:04:05")
@@ -1472,18 +1524,18 @@ func (h *HTTPAPIServer) updateOperator(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 
-	// Update password if provided
+	// Update password if provided (admin reset — force change on next login)
 	if req.Password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 		if err != nil {
 			jsonError(w, "failed to hash password", http.StatusInternalServerError)
 			return
 		}
-		if err := h.db.UpdateOperatorPassword(id, string(hash)); err != nil {
+		if err := h.db.UpdateOperatorPasswordAndFlag(id, string(hash), true); err != nil {
 			jsonError(w, "failed to update password", http.StatusInternalServerError)
 			return
 		}
-		log.Infof("Password updated for operator: %s", op.Username)
+		log.Infof("Password reset for operator: %s (must change on next login)", op.Username)
 	}
 
 	// Update role if provided

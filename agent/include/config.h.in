@@ -34,6 +34,12 @@
 // AMSI bypass at startup
 #define RTLC2_AMSI_PATCH     @RTLC2_AMSI_PATCH@
 
+// Sandbox/anti-analysis checks at startup (0=disabled, 1=enabled)
+// Disable when post-processing the binary with external obfuscators
+// (BitMono, ConfuserEx, etc.) or when reliability matters more than
+// analysis resistance.
+#define RTLC2_SANDBOX_EVASION @RTLC2_SANDBOX_EVASION@
+
 // Heap encryption during sleep
 #define RTLC2_HEAP_ENCRYPT   @RTLC2_HEAP_ENCRYPT@
 
@@ -47,6 +53,9 @@
 #define RTLC2_ENV_KEY_DOMAIN "@RTLC2_ENV_KEY_DOMAIN@"
 #define RTLC2_ENV_KEY_USER   "@RTLC2_ENV_KEY_USER@"
 #define RTLC2_ENV_KEY_FILE   "@RTLC2_ENV_KEY_FILE@"
+
+// Build artifact type: 0=exe, 1=dll, 2=service_exe, 3=cpl, 4=xll
+#define RTLC2_ARTIFACT_TYPE  @RTLC2_ARTIFACT_TYPE@
 
 // Transport selection
 #define RTLC2_TRANSPORT_TYPE "@RTLC2_TRANSPORT_TYPE@"

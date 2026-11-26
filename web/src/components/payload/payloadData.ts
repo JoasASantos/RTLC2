@@ -40,6 +40,8 @@ export const ALL_FORMATS: FormatOption[] = [
   { display: 'PowerShell Script', key: 'powershell', extension: '.ps1', supportedOS: ['windows'] },
   { display: 'HTA Application', key: 'hta', extension: '.hta', supportedOS: ['windows'] },
   { display: 'VBA Macro', key: 'macro', extension: '.vba', supportedOS: ['windows'] },
+  { display: 'Control Panel (.cpl)', key: 'cpl', extension: '.cpl', supportedOS: ['windows'] },
+  { display: 'Excel Add-in (.xll)', key: 'xll', extension: '.xll', supportedOS: ['windows'] },
   { display: 'Linux ELF', key: 'exe', extension: '', supportedOS: ['linux'] },
   { display: 'Linux Loader (ELF)', key: 'loader', extension: '', supportedOS: ['linux'] },
   { display: 'macOS Mach-O', key: 'exe', extension: '', supportedOS: ['macos'] },
@@ -60,6 +62,9 @@ export const ALL_SHELLCODE_FORMATS: ShellcodeFormatOption[] = [
   { display: 'Python (.py)', key: 'python', supportedOS: ['windows', 'linux', 'macos'] },
   { display: 'C# Byte Array (.cs)', key: 'csharp', supportedOS: ['windows'] },
   { display: 'PowerShell (.ps1)', key: 'powershell', supportedOS: ['windows'] },
+  { display: 'Nim Array (.nim)', key: 'nim', supportedOS: ['windows', 'linux', 'macos'] },
+  { display: 'Go Slice (.go)', key: 'go', supportedOS: ['windows', 'linux', 'macos'] },
+  { display: 'Rust Array (.rs)', key: 'rust', supportedOS: ['windows', 'linux', 'macos'] },
 ];
 
 // ═══════════════════════════════════════════════════════════════

@@ -33,9 +33,10 @@ func main() {
 
 	// Operator management flags
 	addOperator := flag.String("add-operator", "", "Add new operator (username)")
-	operatorPass := flag.String("password", "", "Password for new operator")
+	operatorPass := flag.String("password", "", "Password for new/reset operator")
 	operatorRole := flag.String("role", "operator", "Role for new operator (admin/operator/viewer)")
 	listOperators := flag.Bool("list-operators", false, "List all operators and exit")
+	resetPassword := flag.String("reset-password", "", "Reset password for operator (username)")
 
 	flag.Usage = func() {
 		printBanner()
@@ -50,11 +51,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "  -password PASS        Password for the new operator")
 		fmt.Fprintln(os.Stderr, "  -role ROLE            Role: admin, operator, viewer (default: operator)")
 		fmt.Fprintln(os.Stderr, "  -list-operators       List all registered operators")
+		fmt.Fprintln(os.Stderr, "  -reset-password NAME  Reset an operator's password")
 		fmt.Fprintln(os.Stderr, "")
 		fmt.Fprintln(os.Stderr, "Examples:")
 		fmt.Fprintln(os.Stderr, "  rtlc2-teamserver -config configs/teamserver.yaml")
 		fmt.Fprintln(os.Stderr, "  rtlc2-teamserver -gen-config")
 		fmt.Fprintln(os.Stderr, "  rtlc2-teamserver -add-operator joas -password S3cur3P@ss -role admin")
+		fmt.Fprintln(os.Stderr, "  rtlc2-teamserver -reset-password admin -password NewS3cur3P@ss")
 		fmt.Fprintln(os.Stderr, "  rtlc2-teamserver -list-operators")
 		fmt.Fprintln(os.Stderr, "")
 	}
@@ -114,7 +117,7 @@ func main() {
 	})
 
 	// --- Operator management (requires DB) ---
-	if *addOperator != "" || *listOperators {
+	if *addOperator != "" || *listOperators || *resetPassword != "" {
 		ts, err := server.New(cfg)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[!] Failed to initialize: %v\n", err)
@@ -132,6 +135,19 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Printf("[+] Operator '%s' created (role: %s)\n", *addOperator, *operatorRole)
+		}
+
+		if *resetPassword != "" {
+			password := *operatorPass
+			if password == "" {
+				fmt.Fprintf(os.Stderr, "[!] Password is required: -password <pass>\n")
+				os.Exit(1)
+			}
+			if err := ts.ResetOperatorPassword(*resetPassword, password); err != nil {
+				fmt.Fprintf(os.Stderr, "[!] Failed to reset password: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("[+] Password reset for operator '%s' (must change on next login)\n", *resetPassword)
 		}
 
 		if *listOperators {
